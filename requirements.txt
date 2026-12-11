@@ -29,4 +29,4 @@ requests==2.32.3
 
 # Testing
 pytest==8.3.3
-pyyaml==6.0.2   # for reading params.yaml
+pyyaml==6.0.4   # for reading params.yaml
