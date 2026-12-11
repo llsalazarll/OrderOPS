@@ -370,7 +370,7 @@ export default function PipelineDashboard() {
         <p>
           MLOps Pipeline Dashboard — Realtime-MLOPs
           &nbsp;·&nbsp;
-          <a href="https://github.com/Anujay-Saraf/Realtime-MLOPs/actions" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)' }}>
+          <a href="https://github.com/llsalazarll/OrderOPS/actions" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)' }}>
             GitHub Actions
           </a>
           &nbsp;·&nbsp;

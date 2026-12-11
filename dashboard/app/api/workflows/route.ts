@@ -4,7 +4,7 @@ import { fetchWorkflowRuns, calcPipelineStats } from '@/lib/github'
 export const runtime = 'nodejs'
 
 export async function GET() {
-  const repo = process.env.NEXT_PUBLIC_GITHUB_REPO || 'Anujay-Saraf/Realtime-MLOPs'
+  const repo = process.env.NEXT_PUBLIC_GITHUB_REPO || 'llsalazarll/OrderOPS'
   // NOTE: GITHUB_TOKEN is not used in production. The unauthenticated GitHub
   // API is rate-limited to 60 req/hr per IP. We pass `token = undefined`
   // intentionally so the page is purely public.

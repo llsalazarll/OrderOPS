@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 
-const REPO = process.env.NEXT_PUBLIC_GITHUB_REPO || 'Anujay-Saraf/Realtime-MLOPs'
+const REPO = process.env.NEXT_PUBLIC_GITHUB_REPO || 'llsalazarll/OrderOPS'
 const WORKFLOW_ID = process.env.GITHUB_WORKFLOW_ID || 'mlops-pipeline.yml'
 const GITHUB_API = 'https://api.github.com'
 

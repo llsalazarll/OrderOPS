@@ -1,29 +1,31 @@
-# MLOps CI/CD Pipeline for Order Prediction API
+# MLOps CI/CD Pipeline for OrderOPS (Order Prediction API + Dashboard)
 name: MLOps Pipeline
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     tags: ['v*']
   pull_request:
-    branches: [main]
+    branches: [dev, main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: mlops-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  REGISTRY: docker.io
-  IMAGE_NAME: sarafanujay/order-prediction-api
   PYTHON_VERSION: '3.11'
-  AZURE_RG: mlops-rg
-  AZURE_ACR: sarafanujayacr
-  AZURE_ACR_LOGIN_SERVER: sarafanujayacr.azurecr.io
+  AZURE_LOCATION: centralindia
+  AZURE_RG: orderops-rg
+  AZURE_ACR: orderops07
+  AZURE_ACR_LOGIN_SERVER: orderops07.azurecr.io
+  AZURE_ACI_IDENTITY: orderops-aci-pull
   API_NAME: order-prediction-api
   DASHBOARD_NAME: mlops-dashboard
-  AZURE_STORAGE_CONTAINER: dvcremote
-  AZURE_STORAGE_PATH_PREFIX: mlops
+  GITHUB_REPO_SLUG: llsalazarll/OrderOPS
 
 jobs:
   # ==========================================
@@ -82,7 +84,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
-        run: pip install pandas numpy dvc
+        run: pip install pandas numpy pyyaml
 
       - name: Get dataset version
         id: data-version
@@ -96,9 +98,9 @@ jobs:
 
       - name: Validate dataset
         run: |
+          python src/validate_data.py
           python -c "
           import pandas as pd
-          import os
           df = pd.read_csv('data/orders.csv')
           required_cols = [
               'region', 'channel', 'service_type', 'plan_type', 'customer_type',
@@ -118,7 +120,63 @@ jobs:
           "
 
   # ==========================================
-  # Job 3: Model Training with K-Fold CV
+  # Job 3: Security & Vulnerability Scan
+  # ==========================================
+  security-scan:
+    name: Security Scan (Secrets & Dependencies)
+    runs-on: ubuntu-latest
+    needs: [lint]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Scan repository for hardcoded secrets (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          exit-code: '1'
+          format: table
+
+      - name: Scan repository config & dependencies (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          exit-code: '0'
+          format: table
+
+      - name: Set up Python for pip-audit
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Audit Python dependencies (advisory)
+        run: |
+          pip install pip-audit
+          {
+            echo "## Python Dependency Audit";
+            echo '```';
+            pip-audit -r requirements-docker.txt --desc || true;
+            echo '```';
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Audit Dashboard npm dependencies (advisory)
+        working-directory: dashboard
+        run: |
+          {
+            echo "## Dashboard npm Audit";
+            echo '```';
+            npm audit --omit=dev --audit-level=high || true;
+            echo '```';
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ==========================================
+  # Job 4: Model Training with K-Fold CV
   # ==========================================
   train-model:
     name: Train Models (A & B)
@@ -147,39 +205,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install --default-timeout=600 --retries 5 -r requirements.txt tqdm dvc[azure]
-
-      - name: Configure DVC Remote and Pull data/models from Azure Blob
-        run: |
-          set -e
-          
-          # Validate connection string secret exists
-          if [ -z "${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}" ]; then
-            echo "❌ ERROR: AZURE_STORAGE_CONNECTION_STRING secret not set"
-            exit 1
-          fi
-          
-          echo "✅ AZURE_STORAGE_CONNECTION_STRING is set"
-          echo "📦 Setting up DVC remote..."
-          
-          # Configure DVC remote using connection string directly
-          dvc remote add -d myremote \
-            azure://${{ env.AZURE_STORAGE_CONTAINER }}/${{ env.AZURE_STORAGE_PATH_PREFIX }} \
-            --local
-          
-          # Set connection string as environment variable for DVC
-          export AZURE_STORAGE_CONNECTION_STRING="${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}"
-          
-          echo "✅ DVC remote configured"
-          echo "📥 Attempting to pull data and models from Azure..."
-          
-          # Try to pull - if it fails, continue gracefully (first run has no data)
-          if dvc pull -v 2>&1; then
-            echo "✅ Successfully pulled data and models from Azure Blob"
-          else
-            echo "⚠️ DVC pull failed (expected on first run - no data in remote yet)"
-            echo "📝 Pipeline will generate data locally and push after training"
-          fi
+          pip install --default-timeout=600 --retries 5 -r requirements.txt tqdm
 
       - name: Generate dataset
         run: python src/generate_dataset.py
@@ -284,39 +310,6 @@ jobs:
             data/orders.csv
           retention-days: 30
 
-      - name: Push data + models to DVC remote (Azure Blob)
-        if: steps.train.outputs.quality_gate == 'PASSED'
-        run: |
-          set -e
-          
-          # Validate connection string secret exists
-          if [ -z "${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}" ]; then
-            echo "❌ ERROR: AZURE_STORAGE_CONNECTION_STRING secret not set"
-            exit 1
-          fi
-          
-          echo "✅ AZURE_STORAGE_CONNECTION_STRING is set"
-          echo "📦 Configuring DVC for push..."
-          
-          # Configure DVC remote using connection string
-          dvc remote add -d myremote \
-            azure://${{ env.AZURE_STORAGE_CONTAINER }}/${{ env.AZURE_STORAGE_PATH_PREFIX }} \
-            --local 2>&1 || true
-          
-          # Set connection string for DVC
-          export AZURE_STORAGE_CONNECTION_STRING="${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}"
-          
-          echo "✅ DVC remote configured"
-          echo "📤 Pushing trained models and data to Azure Blob Storage..."
-          
-          # Push with verbose output to see what's happening
-          if dvc push -v 2>&1; then
-            echo "✅ Successfully pushed data and models to Azure Blob"
-          else
-            echo "❌ DVC push failed"
-            exit 1
-          fi
-
       - name: Upload training logs
         uses: actions/upload-artifact@v4
         with:
@@ -325,7 +318,7 @@ jobs:
           retention-days: 30
 
   # ==========================================
-  # Job 4: Unit & Integration Tests
+  # Job 5: Unit & Integration Tests
   # ==========================================
   test:
     name: Test Suite
@@ -354,12 +347,15 @@ jobs:
           pytest tests/ -v
 
   # ==========================================
-  # Job 5: Build & Push API Docker Image to ACR
+  # Job 6: Build, Scan & (on main) Push API Image to ACR
   # ==========================================
   build-api:
-    name: Build & Push API Image
+    name: Build & Scan API Image
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [test, security-scan]
+    permissions:
+      id-token: write
+      contents: read
     outputs:
       image_tag: ${{ steps.meta.outputs.tags }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
@@ -373,36 +369,22 @@ jobs:
           name: trained-models
           path: .
 
-      - name: Validate secrets
-        run: |
-          if [ -z "${{ secrets.ACR_USERNAME }}" ] || [ -z "${{ secrets.ACR_PASSWORD }}" ]; then
-            echo "ERROR: ACR_USERNAME or ACR_PASSWORD secret not set"
-            exit 1
-          fi
-          echo "✅ ACR credentials are configured"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Azure Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.AZURE_ACR_LOGIN_SERVER }}
-          username: ${{ secrets.ACR_USERNAME }}
-          password: ${{ secrets.ACR_PASSWORD }}
-
       - name: Extract image metadata
         id: meta
         run: |
           SHORT=$(echo "${{ github.sha }}" | cut -c1-8)
-          TAGS="${{ env.AZURE_ACR_LOGIN_SERVER }}/${{ env.API_NAME }}:${SHORT}"
+          BASE="${{ env.AZURE_ACR_LOGIN_SERVER }}/${{ env.API_NAME }}"
+          PRIMARY_TAG="${BASE}:${SHORT}"
+          TAGS="${PRIMARY_TAG}"
           if [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            TAGS="${TAGS},${{ env.AZURE_ACR_LOGIN_SERVER }}/${{ env.API_NAME }}:latest"
+            TAGS="${TAGS},${BASE}:latest"
           fi
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            REF="${{ github.ref }}"
             VERSION_TAG="${REF#refs/tags/}"
-            TAGS="${TAGS},${{ env.AZURE_ACR_LOGIN_SERVER }}/${{ env.API_NAME }}:${VERSION_TAG}"
+            TAGS="${TAGS},${BASE}:${VERSION_TAG}"
           fi
+          echo "primary_tag=${PRIMARY_TAG}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT}" >> "$GITHUB_OUTPUT"
 
@@ -418,24 +400,66 @@ jobs:
           done
           echo "All model files verified."
 
-      - name: Build and push API image
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build API image (local load for scanning)
         uses: docker/build-push-action@v5
         with:
           context: .
           file: ./Dockerfile
-          push: true
+          load: true
+          push: false
           tags: ${{ steps.meta.outputs.tags }}
-          cache-from: type=gha,scope=api-${{ github.run_id }}
-          cache-to: type=gha,mode=max,scope=api-${{ github.run_id }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
           provenance: false
 
+      - name: Scan API Docker image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.meta.outputs.primary_tag }}
+          format: table
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          exit-code: '0'
+
+      - name: Validate Azure OIDC secrets (main push only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          if [ -z "${{ secrets.AZURE_CLIENT_ID }}" ] || [ -z "${{ secrets.AZURE_TENANT_ID }}" ] || [ -z "${{ secrets.AZURE_SUBSCRIPTION_ID }}" ]; then
+            echo "ERROR: Azure OIDC secrets (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID) not set"
+            exit 1
+          fi
+
+      - name: Azure Login (OIDC, main push only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Log in and push API image to ACR (main push only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          az acr login --name "${{ env.AZURE_ACR }}"
+          IFS=',' read -ra TAG_LIST <<< "${{ steps.meta.outputs.tags }}"
+          for tag in "${TAG_LIST[@]}"; do
+            echo "Pushing ${tag}..."
+            docker push "${tag}"
+          done
+
   # ==========================================
-  # Job 6: Build & Push Dashboard Docker Image
+  # Job 7: Build, Scan & (on main) Push Dashboard Image to ACR
   # ==========================================
   build-dashboard:
-    name: Build & Push Dashboard Image
+    name: Build & Scan Dashboard Image
     runs-on: ubuntu-latest
-    needs: [build-api]
+    needs: [test, security-scan]
+    permissions:
+      id-token: write
+      contents: read
     outputs:
       dashboard_tag: ${{ steps.meta.outputs.tags }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
@@ -443,71 +467,94 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Validate secrets
-        run: |
-          if [ -z "${{ secrets.ACR_USERNAME }}" ] || [ -z "${{ secrets.ACR_PASSWORD }}" ]; then
-            echo "ERROR: ACR_USERNAME or ACR_PASSWORD secret not set"
-            exit 1
-          fi
-          echo "✅ ACR credentials are configured"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Azure Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.AZURE_ACR_LOGIN_SERVER }}
-          username: ${{ secrets.ACR_USERNAME }}
-          password: ${{ secrets.ACR_PASSWORD }}
-
       - name: Extract image metadata
         id: meta
         run: |
           SHORT=$(echo "${{ github.sha }}" | cut -c1-8)
-          TAGS="${{ env.AZURE_ACR_LOGIN_SERVER }}/${{ env.DASHBOARD_NAME }}:${SHORT},${{ env.AZURE_ACR_LOGIN_SERVER }}/${{ env.DASHBOARD_NAME }}:latest"
+          BASE="${{ env.AZURE_ACR_LOGIN_SERVER }}/${{ env.DASHBOARD_NAME }}"
+          PRIMARY_TAG="${BASE}:${SHORT}"
+          TAGS="${PRIMARY_TAG}"
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            TAGS="${TAGS},${BASE}:latest"
+          fi
+          echo "primary_tag=${PRIMARY_TAG}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT}" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push dashboard image
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build dashboard image (local load for scanning)
         uses: docker/build-push-action@v5
         with:
           context: ./dashboard
           file: ./dashboard/Dockerfile
-          push: true
+          load: true
+          push: false
           tags: ${{ steps.meta.outputs.tags }}
-          cache-from: type=gha,scope=dash-${{ github.run_id }}
-          cache-to: type=gha,mode=max,scope=dash-${{ github.run_id }}
+          cache-from: type=gha,scope=dash
+          cache-to: type=gha,mode=max,scope=dash
           provenance: false
 
+      - name: Scan Dashboard Docker image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.meta.outputs.primary_tag }}
+          format: table
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          exit-code: '0'
+
+      - name: Validate Azure OIDC secrets (main push only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          if [ -z "${{ secrets.AZURE_CLIENT_ID }}" ] || [ -z "${{ secrets.AZURE_TENANT_ID }}" ] || [ -z "${{ secrets.AZURE_SUBSCRIPTION_ID }}" ]; then
+            echo "ERROR: Azure OIDC secrets (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID) not set"
+            exit 1
+          fi
+
+      - name: Azure Login (OIDC, main push only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Log in and push Dashboard image to ACR (main push only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          az acr login --name "${{ env.AZURE_ACR }}"
+          IFS=',' read -ra TAG_LIST <<< "${{ steps.meta.outputs.tags }}"
+          for tag in "${TAG_LIST[@]}"; do
+            echo "Pushing ${tag}..."
+            docker push "${tag}"
+          done
+
   # ==========================================
-  # Job 7: Deploy API to Azure Container Instances
+  # Job 8: Deploy API to Azure Container Instances (main push only)
   # ==========================================
   deploy-api:
     name: Deploy API to Azure
     runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [build-api]
-    environment: production
-    outputs:
-      api_url: ${{ steps.deploy.outputs.api_url }}
     permissions:
       id-token: write
       contents: read
+    outputs:
+      api_url: ${{ steps.deploy.outputs.api_url }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Validate secrets
+      - name: Validate Azure OIDC secrets
         run: |
           if [ -z "${{ secrets.AZURE_CLIENT_ID }}" ] || [ -z "${{ secrets.AZURE_TENANT_ID }}" ] || [ -z "${{ secrets.AZURE_SUBSCRIPTION_ID }}" ]; then
-            echo "ERROR: Azure OIDC secrets (CLIENT_ID, TENANT_ID, SUBSCRIPTION_ID) not set"
+            echo "ERROR: Azure OIDC secrets (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID) not set"
             exit 1
           fi
-          if [ -z "${{ secrets.ACR_USERNAME }}" ] || [ -z "${{ secrets.ACR_PASSWORD }}" ]; then
-            echo "ERROR: ACR credentials (ACR_USERNAME, ACR_PASSWORD) not set"
-            exit 1
-          fi
-          echo "✅ All required secrets are configured"
+          echo "✅ Azure OIDC secrets are configured"
 
       - name: Azure Login (OIDC)
         uses: azure/login@v2
@@ -527,28 +574,39 @@ jobs:
           echo "Deploying API: $API_TAG"
           echo "DNS label: $DNS_NAME"
 
-          # Pull image to validate it exists in ACR
           echo "Validating API image exists in ACR..."
-          az acr repository show --name ${{ env.AZURE_ACR }} --image "${{ env.API_NAME }}:${SHORT_SHA}" || {
+          az acr repository show --name "${{ env.AZURE_ACR }}" --image "${{ env.API_NAME }}:${SHORT_SHA}" || {
             echo "ERROR: API image not found in ACR"
             exit 1
           }
 
+          echo "Resolving User-Assigned Managed Identity for ACR pull..."
+          IDENTITY_ID=$(az identity show \
+            --name "${{ env.AZURE_ACI_IDENTITY }}" \
+            --resource-group "${{ env.AZURE_RG }}" \
+            --query id \
+            --output tsv)
+          if [ -z "$IDENTITY_ID" ]; then
+            echo "ERROR: Managed identity '${{ env.AZURE_ACI_IDENTITY }}' not found in '${{ env.AZURE_RG }}'"
+            exit 1
+          fi
+
           # Delete existing container if it exists
           az container delete \
-            --name ${{ env.API_NAME }} \
-            --resource-group ${{ env.AZURE_RG }} \
+            --name "${{ env.API_NAME }}" \
+            --resource-group "${{ env.AZURE_RG }}" \
             --yes \
             --output none 2>/dev/null || true
 
-          # Create new container
+          # Create new container using Managed Identity for passwordless ACR pull
           az container create \
-            --name ${{ env.API_NAME }} \
-            --resource-group ${{ env.AZURE_RG }} \
+            --name "${{ env.API_NAME }}" \
+            --resource-group "${{ env.AZURE_RG }}" \
+            --location "${{ env.AZURE_LOCATION }}" \
             --os-type Linux \
             --image "$API_TAG" \
-            --registry-username "${{ secrets.ACR_USERNAME }}" \
-            --registry-password "${{ secrets.ACR_PASSWORD }}" \
+            --assign-identity "$IDENTITY_ID" \
+            --acr-identity "$IDENTITY_ID" \
             --dns-name-label "$DNS_NAME" \
             --ports 8000 \
             --cpu 1 \
@@ -556,11 +614,12 @@ jobs:
             --restart-policy Always \
             --output json
 
-          # Poll for FQDN (don't sleep 40; poll every 5s for up to 90s)
+          # Poll for FQDN every 5s for up to 90s
+          FQDN=""
           for i in $(seq 1 18); do
             FQDN=$(az container show \
-              --name ${{ env.API_NAME }} \
-              --resource-group ${{ env.AZURE_RG }} \
+              --name "${{ env.API_NAME }}" \
+              --resource-group "${{ env.AZURE_RG }}" \
               --query "ipAddress.fqdn" \
               --output tsv 2>/dev/null || true)
             if [ -n "$FQDN" ] && [ "$FQDN" != "null" ]; then
@@ -569,17 +628,21 @@ jobs:
             sleep 5
           done
 
+          if [ -z "$FQDN" ] || [ "$FQDN" = "null" ]; then
+            echo "ERROR: Failed to obtain API container FQDN"
+            exit 1
+          fi
+
           echo "API FQDN: $FQDN"
           echo "api_url=http://$FQDN:8000" >> "$GITHUB_OUTPUT"
 
       - name: Health check API
         run: |
-          FQDN="${{ steps.deploy.outputs.api_url }}"
-          echo "Checking: ${FQDN}/health"
-          # Poll /health every 5s for up to 60s (cold start for ~130MB model)
+          API_URL="${{ steps.deploy.outputs.api_url }}"
+          echo "Checking: ${API_URL}/health"
           HEALTHY=""
-          for i in $(seq 1 12); do
-            if curl -sf "${FQDN}/health" > /dev/null; then
+          for i in $(seq 1 18); do
+            if curl -sf "${API_URL}/health" > /dev/null; then
               HEALTHY="yes"
               break
             fi
@@ -587,42 +650,36 @@ jobs:
             sleep 5
           done
           if [ "$HEALTHY" = "yes" ]; then
-            echo "✅ API is healthy at ${FQDN}"
+            echo "✅ API is healthy at ${API_URL}"
           else
-            echo "⚠️ API not healthy yet at ${FQDN}, may still be starting"
+            echo "❌ API did not become healthy at ${API_URL}/health"
             exit 1
           fi
 
   # ==========================================
-  # Job 8: Deploy Dashboard to Azure Container Instances
+  # Job 9: Deploy Dashboard to Azure Container Instances (main push only)
   # ==========================================
   deploy-dashboard:
     name: Deploy Dashboard to Azure
     runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [deploy-api, build-dashboard]
-    environment: production
     permissions:
       id-token: write
       contents: read
+    outputs:
+      dashboard_url: ${{ steps.deploy.outputs.dashboard_url }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Validate secrets
+      - name: Validate Azure OIDC secrets
         run: |
           if [ -z "${{ secrets.AZURE_CLIENT_ID }}" ] || [ -z "${{ secrets.AZURE_TENANT_ID }}" ] || [ -z "${{ secrets.AZURE_SUBSCRIPTION_ID }}" ]; then
-            echo "ERROR: Azure OIDC secrets (CLIENT_ID, TENANT_ID, SUBSCRIPTION_ID) not set"
+            echo "ERROR: Azure OIDC secrets (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID) not set"
             exit 1
           fi
-          if [ -z "${{ secrets.ACR_USERNAME }}" ] || [ -z "${{ secrets.ACR_PASSWORD }}" ]; then
-            echo "ERROR: ACR credentials (ACR_USERNAME, ACR_PASSWORD) not set"
-            exit 1
-          fi
-          if [ -z "${{ secrets.NEXT_PUBLIC_GITHUB_REPO }}" ]; then
-            echo "ERROR: NEXT_PUBLIC_GITHUB_REPO secret not set"
-            exit 1
-          fi
-          echo "✅ All required secrets are configured"
+          echo "✅ Azure OIDC secrets are configured"
 
       - name: Azure Login (OIDC)
         uses: azure/login@v2
@@ -632,6 +689,7 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Deploy Dashboard to Azure Container Instances
+        id: deploy
         run: |
           set -e
           SHORT_SHA="${{ needs.build-dashboard.outputs.short_sha }}"
@@ -646,37 +704,48 @@ jobs:
 
           echo "Deploying Dashboard: $DASHBOARD_TAG"
           echo "DNS label: $DNS_NAME"
-          echo "API FQDN: $API_FQDN"
+          echo "API URL: $API_FQDN"
 
-          # Validate dashboard image exists in ACR
           echo "Validating dashboard image exists in ACR..."
-          az acr repository show --name ${{ env.AZURE_ACR }} --image "${{ env.DASHBOARD_NAME }}:${SHORT_SHA}" || {
+          az acr repository show --name "${{ env.AZURE_ACR }}" --image "${{ env.DASHBOARD_NAME }}:${SHORT_SHA}" || {
             echo "ERROR: Dashboard image not found in ACR"
             exit 1
           }
 
+          echo "Resolving User-Assigned Managed Identity for ACR pull..."
+          IDENTITY_ID=$(az identity show \
+            --name "${{ env.AZURE_ACI_IDENTITY }}" \
+            --resource-group "${{ env.AZURE_RG }}" \
+            --query id \
+            --output tsv)
+          if [ -z "$IDENTITY_ID" ]; then
+            echo "ERROR: Managed identity '${{ env.AZURE_ACI_IDENTITY }}' not found in '${{ env.AZURE_RG }}'"
+            exit 1
+          fi
+
           # Delete existing container
           az container delete \
-            --name ${{ env.DASHBOARD_NAME }} \
-            --resource-group ${{ env.AZURE_RG }} \
+            --name "${{ env.DASHBOARD_NAME }}" \
+            --resource-group "${{ env.AZURE_RG }}" \
             --yes \
             --output none 2>/dev/null || true
 
-          # Create new container — pass API URL + GitHub repo at runtime
+          # Create new container using Managed Identity for passwordless ACR pull
           az container create \
-            --name ${{ env.DASHBOARD_NAME }} \
-            --resource-group ${{ env.AZURE_RG }} \
+            --name "${{ env.DASHBOARD_NAME }}" \
+            --resource-group "${{ env.AZURE_RG }}" \
+            --location "${{ env.AZURE_LOCATION }}" \
             --os-type Linux \
             --image "$DASHBOARD_TAG" \
-            --registry-username "${{ secrets.ACR_USERNAME }}" \
-            --registry-password "${{ secrets.ACR_PASSWORD }}" \
+            --assign-identity "$IDENTITY_ID" \
+            --acr-identity "$IDENTITY_ID" \
             --dns-name-label "$DNS_NAME" \
             --ports 3000 \
             --cpu 1 \
             --memory 1.5 \
             --restart-policy Always \
             --environment-variables \
-              NEXT_PUBLIC_GITHUB_REPO="${{ secrets.NEXT_PUBLIC_GITHUB_REPO }}" \
+              NEXT_PUBLIC_GITHUB_REPO="${{ env.GITHUB_REPO_SLUG }}" \
               NEXT_PUBLIC_API_BASE_URL="$API_FQDN" \
             --output json
 
@@ -684,8 +753,8 @@ jobs:
           DASH_FQDN=""
           for i in $(seq 1 18); do
             DASH_FQDN=$(az container show \
-              --name ${{ env.DASHBOARD_NAME }} \
-              --resource-group ${{ env.AZURE_RG }} \
+              --name "${{ env.DASHBOARD_NAME }}" \
+              --resource-group "${{ env.AZURE_RG }}" \
               --query "ipAddress.fqdn" \
               --output tsv 2>/dev/null || true)
             if [ -n "$DASH_FQDN" ] && [ "$DASH_FQDN" != "null" ]; then
@@ -694,19 +763,50 @@ jobs:
             sleep 5
           done
 
+          if [ -z "$DASH_FQDN" ] || [ "$DASH_FQDN" = "null" ]; then
+            echo "ERROR: Failed to obtain Dashboard container FQDN"
+            exit 1
+          fi
+
+          DASH_URL="http://${DASH_FQDN}:3000"
+          echo "dashboard_url=${DASH_URL}" >> "$GITHUB_OUTPUT"
+
           echo ""
           echo "════════════════════════════════════════════"
           echo "  ✅ DASHBOARD DEPLOYED"
-          echo "  🌐 http://${DASH_FQDN}:3000"
-          echo "  📡 API:     ${API_FQDN}"
+          echo "  🌐 ${DASH_URL}"
+          echo "  📡 API: ${API_FQDN}"
           echo "════════════════════════════════════════════"
 
+          {
+            echo "## Live Deployment URLs";
+            echo "- **Dashboard:** ${DASH_URL}";
+            echo "- **API:** ${API_FQDN}";
+            echo "- **API Docs:** ${API_FQDN}/docs";
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Health check Dashboard
+        run: |
+          DASH_URL="${{ steps.deploy.outputs.dashboard_url }}"
+          echo "Checking: ${DASH_URL}"
+          for i in $(seq 1 12); do
+            if curl -sf "${DASH_URL}" > /dev/null; then
+              echo "✅ Dashboard is reachable at ${DASH_URL}"
+              exit 0
+            fi
+            echo "  attempt $i: not ready yet, waiting 5s..."
+            sleep 5
+          done
+          echo "❌ Dashboard did not respond at ${DASH_URL}"
+          exit 1
+
   # ==========================================
-  # Job 9: Generate Version Report
+  # Job 10: Generate Version Report (main push only)
   # ==========================================
   generate-report:
     name: Generate Version Report
     runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [train-model, deploy-api, deploy-dashboard]
     steps:
       - name: Checkout code
@@ -746,9 +846,10 @@ jobs:
           - **Git Commit:** ${{ needs.train-model.outputs.data_hash }}
 
           ## Deployment
-          - **API Image:**      ${{ env.AZURE_ACR_LOGIN_SERVER }}/${{ env.API_NAME }}:${{ github.sha }}
+          - **API Image:**       ${{ env.AZURE_ACR_LOGIN_SERVER }}/${{ env.API_NAME }}:${{ github.sha }}
           - **Dashboard Image:** ${{ env.AZURE_ACR_LOGIN_SERVER }}/${{ env.DASHBOARD_NAME }}:${{ github.sha }}
-          - **API URL:**       ${{ needs.deploy-api.outputs.api_url }}
+          - **API URL:**         ${{ needs.deploy-api.outputs.api_url }}
+          - **Dashboard URL:**   ${{ needs.deploy-dashboard.outputs.dashboard_url }}
 
           ## GitHub Actions
           - **Run URL:** https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}

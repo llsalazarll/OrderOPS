@@ -7,7 +7,7 @@ export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const repo = process.env.NEXT_PUBLIC_GITHUB_REPO || 'Anujay-Saraf/Realtime-MLOPs'
+  const repo = process.env.NEXT_PUBLIC_GITHUB_REPO || 'llsalazarll/OrderOPS'
   const token = process.env.NEXT_PUBLIC_GITHUB_TOKEN || process.env.GITHUB_TOKEN
   const { id } = await params
   const runId = Number(id)
