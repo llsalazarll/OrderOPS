@@ -36,10 +36,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -76,10 +76,10 @@ jobs:
       DATA_HASH: ${{ steps.data-version.outputs.DATA_HASH }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -128,10 +128,10 @@ jobs:
     needs: [lint]
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Scan repository for hardcoded secrets (Trivy)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -140,7 +140,7 @@ jobs:
           format: table
 
       - name: Scan repository config & dependencies (Trivy)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -151,7 +151,7 @@ jobs:
           format: table
 
       - name: Set up Python for pip-audit
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -190,15 +190,15 @@ jobs:
       data_hash: ${{ needs.validate-data.outputs.DATA_HASH }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Cache pip packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-train-${{ hashFiles('requirements*.txt') }}
@@ -212,7 +212,7 @@ jobs:
 
       - name: Restore trained model cache
         id: model-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: models
           key: ${{ runner.os }}-python-${{ env.PYTHON_VERSION }}-models-${{ hashFiles('data/orders.csv', 'params.yaml', 'src/generate_dataset.py', 'src/train.py', 'requirements.txt') }}
@@ -299,7 +299,7 @@ jobs:
           exit 1
 
       - name: Upload trained models (artifact)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trained-models
           path: |
@@ -311,7 +311,7 @@ jobs:
           retention-days: 30
 
       - name: Upload training logs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: training-logs
           path: training_output.log
@@ -326,10 +326,10 @@ jobs:
     needs: train-model
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -337,7 +337,7 @@ jobs:
         run: pip install -r requirements.txt pytest requests
 
       - name: Download trained models
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: trained-models
           path: .
@@ -361,10 +361,10 @@ jobs:
       short_sha: ${{ steps.meta.outputs.short_sha }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download trained models
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: trained-models
           path: .
@@ -401,10 +401,10 @@ jobs:
           echo "All model files verified."
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build API image (local load for scanning)
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
@@ -416,7 +416,7 @@ jobs:
           provenance: false
 
       - name: Scan API Docker image with Trivy
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ steps.meta.outputs.primary_tag }}
           format: table
@@ -434,7 +434,7 @@ jobs:
 
       - name: Azure Login (OIDC, main push only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -465,7 +465,7 @@ jobs:
       short_sha: ${{ steps.meta.outputs.short_sha }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Extract image metadata
         id: meta
@@ -482,10 +482,10 @@ jobs:
           echo "short_sha=${SHORT}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build dashboard image (local load for scanning)
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: ./dashboard
           file: ./dashboard/Dockerfile
@@ -497,7 +497,7 @@ jobs:
           provenance: false
 
       - name: Scan Dashboard Docker image with Trivy
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ steps.meta.outputs.primary_tag }}
           format: table
@@ -515,7 +515,7 @@ jobs:
 
       - name: Azure Login (OIDC, main push only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -546,7 +546,7 @@ jobs:
       api_url: ${{ steps.deploy.outputs.api_url }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate Azure OIDC secrets
         run: |
@@ -557,7 +557,7 @@ jobs:
           echo "✅ Azure OIDC secrets are configured"
 
       - name: Azure Login (OIDC)
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -671,7 +671,7 @@ jobs:
       dashboard_url: ${{ steps.deploy.outputs.dashboard_url }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate Azure OIDC secrets
         run: |
@@ -682,7 +682,7 @@ jobs:
           echo "✅ Azure OIDC secrets are configured"
 
       - name: Azure Login (OIDC)
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -810,16 +810,16 @@ jobs:
     needs: [train-model, deploy-api, deploy-dashboard]
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download trained models
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: trained-models
           path: .
 
       - name: Download training logs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: training-logs
           path: .
@@ -856,7 +856,7 @@ jobs:
           EOF
 
       - name: Upload version report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: model-version-report
           path: MODEL_VERSION_REPORT.md
