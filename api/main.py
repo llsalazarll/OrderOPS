@@ -1,3 +1,4 @@
+
 """Order Prediction API — main module.
 
 Provides:
@@ -17,7 +18,7 @@ from pathlib import Path
 import joblib
 import pandas as pd
 from fastapi import FastAPI
-from prometheus_client import Counter
+from prometheus_client import Counter, Histogram
 from prometheus_fastapi_instrumentator import Instrumentator
 
 from . import dataset, models
@@ -35,10 +36,24 @@ app = FastAPI(
 
 Instrumentator().instrument(app).expose(app)
 
+# Total prediction counter
 prediction_counter = Counter(
     "order_predictions_total",
     "Total number of order predictions",
     ["result"],
+)
+
+# Prediction confidence histograms
+pass_probability_histogram = Histogram(
+    "order_prediction_pass_probability",
+    "Distribution of predicted PASS probabilities",
+    buckets=(0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0),
+)
+
+fail_probability_histogram = Histogram(
+    "order_prediction_fail_probability",
+    "Distribution of predicted FAIL probabilities",
+    buckets=(0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0),
 )
 
 # --------------------------------------------------
@@ -51,17 +66,11 @@ app.include_router(dataset.router, tags=["Dataset"])
 # --------------------------------------------------
 # Load the default model
 # --------------------------------------------------
-# Resolve the model path relative to the project root, not the current
-# working directory. This makes the API safe to launch from any directory
-# (uvicorn, gunicorn, a CI runner, or the Docker image) and also makes
-# the path explicit in the trained-model artifact download layout used
-# by the CI pipeline.
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODEL_PATH = PROJECT_ROOT / "models" / "model_a_random_forest.joblib"
 
-# Allow override via env var (useful for the A/B testing endpoint and
-# for swapping the default model in non-prod environments).
+# Allow override via environment variable
 if os.environ.get("MODEL_PATH"):
     MODEL_PATH = Path(os.environ["MODEL_PATH"])
 
@@ -72,7 +81,6 @@ if not MODEL_PATH.exists():
     )
 
 model = joblib.load(MODEL_PATH)
-
 
 # --------------------------------------------------
 # Root + health
@@ -104,7 +112,13 @@ def predict(order: OrderRequest):
     pass_probability = float(probability[0])
 
     result = "FAIL" if prediction == 1 else "PASS"
+
+    # Count prediction result
     prediction_counter.labels(result=result).inc()
+
+    # Record prediction confidence
+    pass_probability_histogram.observe(pass_probability)
+    fail_probability_histogram.observe(fail_probability)
 
     return {
         "prediction": int(prediction),
