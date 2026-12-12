@@ -72,7 +72,7 @@ export default function TabNav({
 
       <div className="sidebar-footer">
         <a
-          href="https://github.com/Anujay-Saraf/Realtime-MLOPs/actions"
+          href="https://github.com/llsalazarll/OrderOPS/actions"
           target="_blank"
           rel="noopener noreferrer"
           className="sidebar-link"

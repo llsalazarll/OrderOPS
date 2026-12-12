@@ -19,7 +19,7 @@ services:
     env_file:
       - .env
     environment:
-      NEXT_PUBLIC_GITHUB_REPO: "${NEXT_PUBLIC_GITHUB_REPO:-Anujay-Saraf/Realtime-MLOPs}"
+      NEXT_PUBLIC_GITHUB_REPO: "${NEXT_PUBLIC_GITHUB_REPO:-llsalazarll/OrderOPS}"
       NEXT_PUBLIC_API_BASE_URL: "${NEXT_PUBLIC_API_BASE_URL:-http://order-api:8000}"
     ports:
       - "3002:3000"
